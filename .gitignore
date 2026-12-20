@@ -221,3 +221,6 @@ __marimo__/
 
 # Streamlit
 .streamlit/secrets.toml
+
+honeypot/host_key.pem
+honeypot/*.jsonl
