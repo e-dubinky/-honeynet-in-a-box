@@ -39,37 +39,77 @@ export default function App() {
 
   const notify = (msg) => { setToast(msg); setTimeout(() => setToast(""), 3200); };
 
+  const syncStatus = async () => {
+    try {
+      const res = await fetch(`${API_CONFIG.baseUrl}${API_CONFIG.endpoints.status}`);
+      if (!res.ok) return false;
+      const data = await res.json();
+      if (Array.isArray(data.events)) setEvents(data.events.map((e) => normalizeEvent(e)));
+      if (Array.isArray(data.blacklist)) setBlacklist(data.blacklist);
+      return true;
+    } catch {
+      return false;
+    }
+  };
+
   useEffect(() => {
     let mounted = true;
-    const loadStatus = async () => {
-      try {
-        const res = await fetch(`${API_CONFIG.baseUrl}${API_CONFIG.endpoints.status}`);
-        if (!res.ok) return;
-        const data = await res.json();
-        if (mounted && Array.isArray(data.events) && data.events.length) setEvents(data.events.map((e) => normalizeEvent(e)));
-        if (mounted && Array.isArray(data.blacklist)) setBlacklist(data.blacklist);
-      } catch {}
-    };
+    let reconnectTimer = null;
     const connectWs = () => {
       try {
         const ws = new WebSocket(API_CONFIG.wsUrl);
         wsRef.current = ws;
-        ws.onopen = () => mounted && setWsStatus("CONNECTED");
+        ws.onopen = () => {
+          if (!mounted) return;
+          setWsStatus("CONNECTED");
+          syncStatus();
+        };
         ws.onmessage = (msg) => {
           try {
             const payload = JSON.parse(msg.data);
-            if (payload.type === "RESET") { setEvents([]); setBlacklist([]); return; }
+            if (payload.type === "RESET") {
+              setEvents([]);
+              setBlacklist([]);
+              setSelectedEventIdx(null);
+              return;
+            }
+            if (Array.isArray(payload.blacklist)) setBlacklist(payload.blacklist);
             const ev = normalizeEvent(payload.event || payload);
             setEvents((prev) => [...prev, ev]);
-            if (["HIGH", "CRITICAL"].includes(ev.risk)) setBlacklist((prev) => prev.some((b) => b.ip === ev.ip) ? prev : [...prev, { ip: ev.ip, blocked_at: new Date().toISOString(), reason: `${ev.risk} command detected`, blocked_by: "auto" }]);
+            setSelectedEventIdx(null);
+            if (["HIGH", "CRITICAL"].includes(ev.risk)) {
+              setBlacklist((prev) =>
+                prev.some((b) => b.ip === ev.ip)
+                  ? prev
+                  : [...prev, { ip: ev.ip, blocked_at: new Date().toISOString(), reason: `${ev.risk} command detected`, blocked_by: "auto" }]
+              );
+            }
           } catch {}
         };
-        ws.onclose = () => { if (!mounted) return; setWsStatus("MOCK"); setTimeout(connectWs, 4000); };
+        ws.onclose = () => {
+          if (!mounted) return;
+          setWsStatus("MOCK");
+          reconnectTimer = setTimeout(connectWs, 3000);
+        };
         ws.onerror = () => ws.close();
-      } catch { if (mounted) setWsStatus("MOCK"); }
+      } catch {
+        if (mounted) setWsStatus("MOCK");
+      }
     };
-    loadStatus(); connectWs();
-    return () => { mounted = false; wsRef.current?.close(); timersRef.current.forEach(clearTimeout); };
+    syncStatus();
+    connectWs();
+    const pollTimer = setInterval(() => {
+      if (mounted && wsRef.current?.readyState !== WebSocket.OPEN) {
+        syncStatus();
+      }
+    }, 3000);
+    return () => {
+      mounted = false;
+      clearInterval(pollTimer);
+      if (reconnectTimer) clearTimeout(reconnectTimer);
+      wsRef.current?.close();
+      timersRef.current.forEach(clearTimeout);
+    };
   }, []);
 
   const blacklistMap = useMemo(() => new Map(blacklist.map((b) => [b.ip, b])), [blacklist]);
@@ -125,17 +165,36 @@ export default function App() {
 
   const toggleBlockIp = async (ip) => {
     const isBlocked = blacklistMap.has(ip);
-    setBlacklist((prev) => isBlocked ? prev.filter((b) => b.ip !== ip) : [...prev, { ip, blocked_at: new Date().toISOString(), reason: "Manual SOC override", blocked_by: "manual" }]);
-    try { await fetch(`${API_CONFIG.baseUrl}${isBlocked ? API_CONFIG.endpoints.unblockIp(ip) : API_CONFIG.endpoints.blockIp(ip)}`, { method: "POST" }); } catch {}
-    notify(isBlocked ? `Unblocked ${ip}` : `Blocked ${ip}`);
+    const endpoint = isBlocked ? API_CONFIG.endpoints.unblockIp(ip) : API_CONFIG.endpoints.blockIp(ip);
+    setBlacklist((prev) =>
+      isBlocked
+        ? prev.filter((b) => b.ip !== ip)
+        : [...prev, { ip, blocked_at: new Date().toISOString(), reason: "Manual SOC override", blocked_by: "manual" }]
+    );
+    try {
+      const res = await fetch(`${API_CONFIG.baseUrl}${endpoint}`, { method: "POST" });
+      if (res.ok) {
+        await syncStatus();
+        notify(isBlocked ? `Unblocked ${ip} (synced)` : `Blocked ${ip} (synced)`);
+        return;
+      }
+    } catch {}
+    notify(isBlocked ? `Unblocked ${ip} (local fallback)` : `Blocked ${ip} (local fallback)`);
   };
 
   const resetTenantDemo = async () => {
     setEvents((prev) => prev.filter((e) => e.company_id !== activeCompany.id));
     setBlacklist((prev) => prev.filter((b) => !companyEvents.some((e) => e.ip === b.ip)));
     setSelectedEventIdx(null);
-    try { await fetch(`${API_CONFIG.baseUrl}${API_CONFIG.endpoints.resetDemo}`, { method: "POST" }); } catch {}
-    notify(`Reset telemetry for ${activeCompany.name}`);
+    try {
+      const res = await fetch(`${API_CONFIG.baseUrl}${API_CONFIG.endpoints.resetDemo}`, { method: "POST" });
+      if (res.ok) {
+        await syncStatus();
+        notify(`Reset telemetry for ${activeCompany.name} (synced)`);
+        return;
+      }
+    } catch {}
+    notify(`Reset telemetry for ${activeCompany.name} (local fallback)`);
   };
 
   const download = (body, filename, mime) => { const a = document.createElement("a"); a.href = URL.createObjectURL(new Blob([body], { type: mime })); a.download = filename; a.click(); };
@@ -201,7 +260,32 @@ export default function App() {
               </section>
               <section className="split-grid">
                 <div className="card"><div className="card-title-row"><h2>Live Decoy Terminal</h2><span className="pill pill-cyan">STREAM</span></div><div className="terminal">{companyEvents.map((ev, i) => <div key={`${ev.timestamp}-${i}`} className={`term-row ${inspectedEvent === ev ? "selected" : ""}`} onClick={() => setSelectedEventIdx(i)}><div className="term-meta">[{new Date(ev.timestamp).toLocaleTimeString("en-US")}] {ev.ip} · {ev.country} · {ev.tactic}</div><div className="term-cmd">root@prod-db-decoy:~# {ev.command}</div><div className="term-out">risk={ev.risk} · source={ev.source} · real={blacklistMap.has(ev.ip) ? "403 BLOCKED" : "MONITORED"}</div></div>)}</div></div>
-                <div className="card"><div className="card-title-row"><h2>Threat Inspector &amp; Hardening</h2>{inspectedEvent && <span className={`pill risk-${inspectedEvent.risk.toLowerCase()}`}>{inspectedEvent.risk}</span>}</div>{inspectedEvent ? <><div className="inspector-kv"><span>Source IP</span><strong className="mono">{inspectedEvent.ip}</strong><span>Origin</span><strong>{inspectedEvent.country}</strong><span>Tactic</span><strong>{inspectedEvent.tactic}</strong><span>Analyzer</span><strong>{inspectedEvent.source}</strong></div><p style={{ fontSize: "0.86rem", lineHeight: 1.5, margin: "0 0 12px" }}>{inspectedEvent.explanation}</p><div className="playbook-box"><strong>Recommended Hardening:</strong> {inspectedEvent.hardening_tip}</div></> : <p className="muted">No events match the filter.</p>}</div>
+                <div className="card"><div className="card-title-row"><h2>Threat Inspector &amp; Hardening</h2>{inspectedEvent && <span className={`pill risk-${inspectedEvent.risk.toLowerCase()}`}>{inspectedEvent.risk}</span>}</div>{inspectedEvent ? <><div className="inspector-kv"><span>Source IP</span><strong className="mono">{inspectedEvent.ip}</strong><span>Origin</span><strong>{inspectedEvent.country}</strong><span>Tactic</span><strong>{inspectedEvent.tactic}</strong><span>Analyzer</span><strong>{inspectedEvent.source}</strong></div><p style={{ fontSize: "0.86rem", lineHeight: 1.5, margin: "0 0 12px" }}>{inspectedEvent.explanation}</p><div className="playbook-box"><strong>Recommended Hardening:</strong> {inspectedEvent.hardening_tip}</div><button
+  onClick={() => toggleBlockIp(inspectedEvent.ip)}
+  style={{
+    marginTop: 14,
+    width: "100%",
+    padding: "12px 18px",
+    fontSize: 15,
+    fontWeight: 700,
+    letterSpacing: "0.02em",
+    color: "#ffffff",
+    background: blacklistMap.has(inspectedEvent.ip) ? "#059669" : "#dc2626",
+    border: blacklistMap.has(inspectedEvent.ip) ? "2px solid #34d399" : "2px solid #f87171",
+    borderRadius: 10,
+    cursor: "pointer",
+    boxShadow: blacklistMap.has(inspectedEvent.ip)
+      ? "0 0 18px rgba(16,185,129,0.45)"
+      : "0 0 18px rgba(239,68,68,0.5)",
+    transition: "transform 0.1s ease, filter 0.15s ease"
+  }}
+  onMouseEnter={(e) => { e.currentTarget.style.filter = "brightness(1.12)"; e.currentTarget.style.transform = "translateY(-1px)"; }}
+  onMouseLeave={(e) => { e.currentTarget.style.filter = "none"; e.currentTarget.style.transform = "none"; }}
+>
+  {blacklistMap.has(inspectedEvent.ip)
+    ? `RELEASE / UNBLOCK ${inspectedEvent.ip}`
+    : `BLOCK IP ${inspectedEvent.ip} NOW`}
+</button></> : <p className="muted">No events match the filter.</p>}</div>
               </section>
             </>
           )}
