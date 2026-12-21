@@ -224,3 +224,5 @@ __marimo__/
 
 honeypot/host_key.pem
 honeypot/*.jsonl
+
+.env
