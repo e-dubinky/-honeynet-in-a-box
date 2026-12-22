@@ -1,3 +1,5 @@
+import argparse
+import getpass
 import hashlib
 import json
 import os
@@ -7,9 +9,10 @@ from datetime import datetime, timezone
 from urllib.request import Request, urlopen
 from flask import Flask, request, g, jsonify, abort
 from werkzeug.exceptions import HTTPException
-from werkzeug.security import check_password_hash
+from werkzeug.security import check_password_hash, generate_password_hash
 from database import db, close_db, seed
 
+MAX_PASSWORD = 150
 app = Flask(__name__)
 app.config.update(
     DATABASE=os.getenv("NOVA_DB", "nova.sqlite3"),
@@ -114,7 +117,7 @@ def index():
 def login():
     data = request.get_json()
     if not isinstance(data, dict) or not all(
-        isinstance(data.get(k), str) and 1 <= len(data[k]) <= 150
+        isinstance(data.get(k), str) and 1 <= len(data[k]) <= MAX_PASSWORD
         for k in ("email", "password")
     ):
         abort(400, "Enter an email and password.")
@@ -253,18 +256,82 @@ def audit():
     )
 
 
+def validate_password(password):
+    # The browser counts UTF-16 code units for input maxlength.
+    if (
+        len(password) < 12
+        or len(password.encode("utf-16-le")) // 2 > MAX_PASSWORD
+        or any(ch in password for ch in "\r\n")
+        or not password.strip()
+    ):
+        raise SystemExit("Use a single-line password of 12–150 characters.")
+
+
+def initialize(reset=False):
+    path = os.path.abspath(app.config["DATABASE"])
+    print("NovaCredit database:", path, flush=True)
+    if reset and not os.path.isfile(path):
+        raise SystemExit("Database not found. Check the working directory and NOVA_DB.")
+    conn = db()
+    exists = conn.execute("SELECT 1 FROM sqlite_master WHERE name='users'").fetchone()
+    if not exists:
+        if reset:
+            raise SystemExit("No initialized database here. Check NOVA_DB.")
+        configured = os.getenv("NOVA_PASSWORD")
+        password = configured or secrets.token_urlsafe(14)
+        validate_password(password)
+        seed(password)
+        if configured:
+            print("Created team@nova.test using NOVA_PASSWORD.", flush=True)
+        else:
+            print("First run - team@nova.test - password:", password, flush=True)
+        return
+
+    user = conn.execute(
+        "SELECT id FROM users WHERE email=? AND role='operator'", ("team@nova.test",)
+    ).fetchone()
+    if not user:
+        raise SystemExit("Demo operator missing or disabled. Check the database path.")
+    if not reset:
+        print(
+            "Existing team@nova.test account. NOVA_PASSWORD only applies on first run."
+            " For local recovery, stop the server and run python app.py --reset-password.",
+            flush=True,
+        )
+        return
+
+    password = getpass.getpass("New password for team@nova.test: ")
+    validate_password(password)
+    if password != getpass.getpass("Confirm new password: "):
+        raise SystemExit("Passwords do not match. No changes made.")
+    with conn:
+        conn.execute(
+            "UPDATE users SET password=? WHERE id=?",
+            (generate_password_hash(password), user["id"]),
+        )
+        conn.execute("DELETE FROM sessions WHERE user_id=?", (user["id"],))
+        conn.execute(
+            "INSERT INTO audit(time,actor,action,target,ip) VALUES(?,NULL,?,?,?)",
+            (
+                datetime.now(timezone.utc).isoformat(),
+                "Local password reset",
+                "team@nova.test",
+                "local",
+            ),
+        )
+    print("Password updated. Old sessions revoked. Start with python app.py.")
+
+
 if __name__ == "__main__":
+    parser = argparse.ArgumentParser()
+    parser.add_argument(
+        "--reset-password",
+        action="store_true",
+        help="Reset the operator password in this local database and exit",
+    )
+    args = parser.parse_args()
     os.umask(0o077)
     with app.app_context():
-        password = os.getenv("NOVA_PASSWORD") or secrets.token_urlsafe(14)
-        if len(password) < 12:
-            raise SystemExit("Use at least 12 characters.")
-        fresh = (
-            not db()
-            .execute("SELECT 1 FROM sqlite_master WHERE name='users'")
-            .fetchone()
-        )
-        seed(password)
-        if fresh and not os.getenv("NOVA_PASSWORD"):
-            print("First run • team@nova.test • password:", password, flush=True)
-    app.run(host="127.0.0.1", port=5088)
+        initialize(args.reset_password)
+    if not args.reset_password:
+        app.run(host="127.0.0.1", port=5088)

@@ -223,3 +223,81 @@ class NovaTest(unittest.TestCase):
         self.assertEqual(event["target_asset"], "NC-1001")
         self.assertEqual(event["event_type"], "COMMAND")
         self.assertNotIn(LOGIN["password"], str(event))
+
+    def test_existing_database_ignores_seed_password(self):
+        from app import initialize
+
+        with app.app_context(), patch.dict("os.environ", NOVA_PASSWORD="x"):
+            initialize()
+        self.login()
+
+    def test_reject_unusable_first_password(self):
+        from app import initialize
+        import os
+
+        app.config["DATABASE"] += ".empty"
+        with app.app_context():
+            for bad in (
+                "x",
+                " " * 14,
+                secrets.token_urlsafe(125),
+                secrets.token_urlsafe(12) + "\n",
+            ):
+                with patch.dict(os.environ, NOVA_PASSWORD=bad), self.assertRaises(
+                    SystemExit
+                ):
+                    initialize()
+                self.assertIsNone(
+                    db()
+                    .execute("SELECT 1 FROM sqlite_master WHERE name='users'")
+                    .fetchone()
+                )
+            with patch.dict(os.environ, NOVA_PASSWORD=LOGIN["password"]):
+                initialize()
+        self.login()
+
+    def test_local_password_recovery(self):
+        from app import initialize
+
+        self.login()
+        new = secrets.token_urlsafe(24)
+        with app.app_context(), patch("app.getpass.getpass", side_effect=[new, new]):
+            initialize(reset=True)
+            self.assertEqual(
+                db().execute("SELECT count(*) FROM customers").fetchone()[0], 160
+            )
+            self.assertEqual(
+                db().execute("SELECT count(*) FROM transactions").fetchone()[0], 2053
+            )
+            self.assertEqual(
+                db()
+                .execute("SELECT action FROM audit ORDER BY id DESC LIMIT 1")
+                .fetchone()[0],
+                "Local password reset",
+            )
+        self.assertEqual(self.client.get("/api/dashboard").status_code, 401)
+        self.assertEqual(
+            self.client.post("/api/login", json=LOGIN, headers=HEADERS).status_code, 401
+        )
+        self.assertEqual(
+            self.client.post(
+                "/api/login", json=dict(LOGIN, password=new), headers=HEADERS
+            ).status_code,
+            200,
+        )
+        self.assertEqual(self.client.get("/api/dashboard").status_code, 200)
+
+    def test_recovery_errors_leave_database_untouched(self):
+        from app import initialize
+        import os
+
+        with app.app_context(), patch(
+            "app.getpass.getpass",
+            side_effect=[secrets.token_urlsafe(20), secrets.token_urlsafe(20)],
+        ), self.assertRaises(SystemExit):
+            initialize(reset=True)
+        self.login()
+        app.config["DATABASE"] += ".missing"
+        with app.app_context(), self.assertRaises(SystemExit):
+            initialize(reset=True)
+        self.assertFalse(os.path.exists(app.config["DATABASE"]))
