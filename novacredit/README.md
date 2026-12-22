@@ -2,39 +2,66 @@
 
 Local demonstration of authorized access to synthetic cardholder records. Run it independently of the SOC console. Flask serves the interface and JSON API on the same origin. SQLite keeps data local. No external scripts, fonts, financial APIs or build step are needed.
 
-## Start
+## Team quick start
 
-Use Python 3.11+ with pip. Start in the HoneyNet repository root.
+Use Python 3.11 or newer. Get the shared demo password from the team privately. Each teammate runs setup once on their own computer. You can keep your existing database. Stop any running NovaCredit server with **Ctrl+C** first.
+
+### 1. Update and start
+
+Open a terminal in the HoneyNet repository root. Use the block for your computer. If Git reports a conflict or local changes, stop and resolve that before continuing.
+
+**macOS — Terminal**
 
 ```sh
+git switch main
+git pull --ff-only origin main
 cd novacredit
 python3 -m venv .venv
-source .venv/bin/activate
-python -m pip install -r requirements.txt
-python app.py
+.venv/bin/python -m pip install -r requirements.txt
+.venv/bin/python app.py --setup-demo
 ```
 
-On Windows, use `py -m venv .venv` followed by `.\.venv\Scripts\Activate.ps1` in PowerShell. Use `python app.py` for startup so database initialization runs.
+**Windows — PowerShell**
 
-### Log in on each computer
-
-1. Check the database path printed at startup. By default it is `nova.sqlite3` in the directory where you ran the command. Keep using the same directory or set `NOVA_DB` to the same absolute path.
-2. Open http://127.0.0.1:5088/#login on that computer. Enter `team@nova.test` and the password printed after `password:` on the **first start of this database**. Save it privately. Each fresh database generates its own password. Git does not distribute the database or password.
-3. If you exported `NOVA_PASSWORD` before creating the database, use that value instead. It is not printed. No environment variable is required. Changing it later does not change the stored password. The app does not load a .env file.
-4. After six failed attempts from one IP within a minute, wait a full minute before retrying. Keep the server running while using the browser.
-
-### Recover a lost local demo password
-
-Only the operator of the trusted local machine should do this. Stop NovaCredit with Ctrl+C. In the same directory, with the same environment and database path, run:
-
-```sh
-python app.py --reset-password
-python app.py
+```powershell
+git switch main
+git pull --ff-only origin main
+cd novacredit
+py -3 -m venv .venv
+.\.venv\Scripts\python.exe -m pip install -r requirements.txt
+.\.venv\Scripts\python.exe app.py --setup-demo
 ```
 
-Check the displayed database path before entering the new password twice in a terminal. Use a unique 12–150 character single-line password. This updates the local operator hash, revokes existing sessions and records a local recovery event. It keeps customers, transactions and audit history intact. It does not create a missing account, enable disabled users or clear login throttling. For a separate clean demo, set NOVA_DB to a new unused private file path before starting. Never delete or share the old database to fix login.
+These commands also work with an existing virtual environment. No activation script or manual file editing is needed. If you previously set NOVA_DB, keep it pointed at the same file.
 
-Use only on an isolated, trusted workstation. The loopback development server uses HTTP. Do not expose it through a tunnel or bind it to the LAN. Anyone with access to the database file can read or change demo data and audit records. Never enter real customer data or reuse a real password.
+### 2. Log in
+
+Enter the same shared password twice when prompted. Typing is invisible. Setup saves it privately on this computer and starts NovaCredit. Leave the terminal open.
+
+- Open http://127.0.0.1:5088/#login on this computer.
+- Enter `team@nova.test` and the shared password.
+- Stop the server with **Ctrl+C** when finished.
+
+### Next time
+
+From the `novacredit` directory, start with `.venv/bin/python app.py` (macOS) or `.\.venv\Scripts\python.exe app.py` (Windows). If the team changes the password, each teammate should stop the server and run the same command with `--setup-demo` again. Passwords do not travel through Git.
+
+### If login fails
+
+1. Check the database path printed at startup. The default is `nova.sqlite3` in your working directory. Start with `app.py` so initialization runs.
+2. Check for an old password in browser autofill. After six failed attempts in one minute, wait a full minute before retrying. Changing the password does not clear the limit.
+3. If setup says the variable is already set, use the normal start command to use that value. To use interactive setup instead, run `unset NOVA_DEMO_PASSWORD` on macOS or `Remove-Item Env:NOVA_DEMO_PASSWORD` in PowerShell, then run setup again.
+4. If you lost the shared password, get it privately from the team and repeat setup. Do not delete the database.
+
+### Security and standalone recovery
+
+Use a unique, single-line demo password of 12–150 characters. The setup command writes `novacredit/.env` with access restricted to the current user. The file contains the plaintext secret. Never share it, force-add it to Git or put the password on the command line. Only NOVA_DEMO_PASSWORD is read from this file. A process environment value takes priority. Other NovaCredit options come from the process environment.
+
+On startup a changed shared password updates the operator's hash, revokes that operator's sessions and records a local audit event. Unchanged passwords leave sessions intact. Shared logins do not distinguish teammates in the audit log.
+
+Without shared configuration, first launch uses NOVA_PASSWORD or prints a random local password once. Existing databases keep their saved hash. For standalone recovery, stop the server and run the normal start command with `--reset-password`, then start normally. To leave shared mode first, unset the environment variable and move the private `.env` file to a secure location outside the repository. Removing configuration alone does not revert the last password.
+
+Keep this simulation on a trusted workstation. Do not expose the loopback HTTP server through a tunnel or bind it to the LAN. Never enter real customer data.
 
 ## Architecture and configuration
 
@@ -45,6 +72,7 @@ No environment variables are required for the app.
 | Variable | Default | Use |
 | --- | --- | --- |
 | NOVA_DB | nova.sqlite3 in the working directory | Use a private local path outside version control. An empty file initializes a new demo. |
+| NOVA_DEMO_PASSWORD | Unset | Shared password for both new and existing installations. Overrides NOVA_PASSWORD. |
 | NOVA_PASSWORD | Generated on first run | Initial operator password, 12–150 characters. It does not rotate an existing password. |
 | NOVA_SOC | Off | Only 1 enables loopback event forwarding. |
 
@@ -118,4 +146,4 @@ Pages are one-based with ten items each. All monetary values in JSON are cents. 
 
 ## Verification
 
-Run `python -m unittest -v` with the server dependencies installed. Tests create isolated temporary databases and simulate an offline receiver. For optional browser tests, install Node.js and Google Chrome. Run `npm install --no-save --package-lock=false playwright axe-core` in a disposable checkout of the component. Set NOVA_AXE to the absolute path of `node_modules/axe-core/axe.min.js` to enable accessibility checks. Start the demo, provide NOVA_PASS through the environment and run `node browser-test.cjs`. NOVA_PREVIEW selects a screenshot directory. NOVA_EXTENDED=1 adds tablet and laptop checks. NOVA_URL selects a loopback test server with a trailing slash. Only set NOVA_TEST_COPY=1 against a disposable test database, since it exercises a status change and restoration. This test creates audit events in the running demo and signs out at the end.
+From `novacredit/`, run `.venv/bin/python -m unittest -v` on macOS or `.\.venv\Scripts\python.exe -m unittest -v` on Windows. Tests create isolated temporary databases and simulate an offline receiver. For optional browser tests, install Node.js and Google Chrome. Run `npm install --no-save --package-lock=false playwright axe-core` in a disposable checkout of the component. Set NOVA_AXE to the absolute path of `node_modules/axe-core/axe.min.js` to enable accessibility checks. Start the demo, provide NOVA_PASS through the environment and run `node browser-test.cjs`. NOVA_PREVIEW selects a screenshot directory. NOVA_EXTENDED=1 adds tablet and laptop checks. NOVA_URL selects a loopback test server with a trailing slash. Only set NOVA_TEST_COPY=1 against a disposable test database, since it exercises a status change and restoration. This test creates audit events in the running demo and signs out at the end.

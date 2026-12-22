@@ -11,8 +11,8 @@ from flask import Flask, request, g, jsonify, abort
 from werkzeug.exceptions import HTTPException
 from werkzeug.security import check_password_hash, generate_password_hash
 from database import db, close_db, seed
+from demo_config import MAX_PASSWORD, setup_demo, shared_password, validate_password
 
-MAX_PASSWORD = 150
 app = Flask(__name__)
 app.config.update(
     DATABASE=os.getenv("NOVA_DB", "nova.sqlite3"),
@@ -256,18 +256,12 @@ def audit():
     )
 
 
-def validate_password(password):
-    # The browser counts UTF-16 code units for input maxlength.
-    if (
-        len(password) < 12
-        or len(password.encode("utf-16-le")) // 2 > MAX_PASSWORD
-        or any(ch in password for ch in "\r\n")
-        or not password.strip()
-    ):
-        raise SystemExit("Use a single-line password of 12–150 characters.")
-
-
 def initialize(reset=False):
+    shared = shared_password()
+    if reset and shared is not None:
+        raise SystemExit(
+            "Shared mode is active. Use --setup-demo to change the shared password, or unset NOVA_DEMO_PASSWORD for local recovery."
+        )
     path = os.path.abspath(app.config["DATABASE"])
     print("NovaCredit database:", path, flush=True)
     if reset and not os.path.isfile(path):
@@ -277,21 +271,29 @@ def initialize(reset=False):
     if not exists:
         if reset:
             raise SystemExit("No initialized database here. Check NOVA_DB.")
-        configured = os.getenv("NOVA_PASSWORD")
+        configured = shared or os.getenv("NOVA_PASSWORD")
         password = configured or secrets.token_urlsafe(14)
         validate_password(password)
         seed(password)
         if configured:
-            print("Created team@nova.test using NOVA_PASSWORD.", flush=True)
+            print("Created team@nova.test using the configured password.", flush=True)
         else:
             print("First run - team@nova.test - password:", password, flush=True)
         return
 
     user = conn.execute(
-        "SELECT id FROM users WHERE email=? AND role='operator'", ("team@nova.test",)
+        "SELECT id,password FROM users WHERE email=? AND role='operator'",
+        ("team@nova.test",),
     ).fetchone()
     if not user:
         raise SystemExit("Demo operator missing or disabled. Check the database path.")
+    if shared is not None:
+        if check_password_hash(user["password"], shared):
+            print("Shared demo login ready for team@nova.test.")
+            return
+        update_password(conn, user["id"], shared, "Shared password synchronized")
+        print("Shared demo password synchronized. Previous sessions revoked.")
+        return
     if not reset:
         print(
             "Existing team@nova.test account. NOVA_PASSWORD only applies on first run."
@@ -304,33 +306,45 @@ def initialize(reset=False):
     validate_password(password)
     if password != getpass.getpass("Confirm new password: "):
         raise SystemExit("Passwords do not match. No changes made.")
+    update_password(conn, user["id"], password, "Local password reset")
+    print("Password updated. Old sessions revoked. Start with python app.py.")
+
+
+def update_password(conn, user_id, password, action):
     with conn:
         conn.execute(
             "UPDATE users SET password=? WHERE id=?",
-            (generate_password_hash(password), user["id"]),
+            (generate_password_hash(password), user_id),
         )
-        conn.execute("DELETE FROM sessions WHERE user_id=?", (user["id"],))
+        conn.execute("DELETE FROM sessions WHERE user_id=?", (user_id,))
         conn.execute(
             "INSERT INTO audit(time,actor,action,target,ip) VALUES(?,NULL,?,?,?)",
             (
                 datetime.now(timezone.utc).isoformat(),
-                "Local password reset",
+                action,
                 "team@nova.test",
                 "local",
             ),
         )
-    print("Password updated. Old sessions revoked. Start with python app.py.")
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
-    parser.add_argument(
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument(
+        "--setup-demo",
+        action="store_true",
+        help="Save the shared demo password locally and start NovaCredit",
+    )
+    mode.add_argument(
         "--reset-password",
         action="store_true",
         help="Reset the operator password in this local database and exit",
     )
     args = parser.parse_args()
     os.umask(0o077)
+    if args.setup_demo:
+        setup_demo()
     with app.app_context():
         initialize(args.reset_password)
     if not args.reset_password:
