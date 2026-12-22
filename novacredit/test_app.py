@@ -1,4 +1,6 @@
+import os
 import secrets
+from pathlib import Path
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -12,6 +14,9 @@ class NovaTest(unittest.TestCase):
     def setUp(self):
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)
+        self.enterContext(patch.dict(os.environ))
+        os.environ.pop("NOVA_DEMO_PASSWORD", None)
+        self.enterContext(patch("demo_config.ENV_FILE", Path(temp.name) / ".env"))
         app.config.update(
             DATABASE=temp.name + "/test.sqlite3", TESTING=True, FORWARD=False
         )
