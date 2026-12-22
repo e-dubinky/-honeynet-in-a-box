@@ -14,7 +14,25 @@ python -m pip install -r requirements.txt
 python app.py
 ```
 
-On Windows use `py -m venv .venv` and `.venv\Scripts\Activate.ps1` in PowerShell. Open http://127.0.0.1:5088 and select **Log in**. The operator is **team@nova.test**. The first startup prints a random password once. Alternatively set NOVA_PASSWORD to a unique demo secret of at least 12 characters before initial creation. Only the password hash persists. Restart from the same directory to retain changes. Stop with Ctrl+C. Set NOVA_DB to a new file path for a fresh demo and new password without overwriting prior logs.
+On Windows, use `py -m venv .venv` followed by `.\.venv\Scripts\Activate.ps1` in PowerShell. Use `python app.py` for startup so database initialization runs.
+
+### Log in on each computer
+
+1. Check the database path printed at startup. By default it is `nova.sqlite3` in the directory where you ran the command. Keep using the same directory or set `NOVA_DB` to the same absolute path.
+2. Open http://127.0.0.1:5088/#login on that computer. Enter `team@nova.test` and the password printed after `password:` on the **first start of this database**. Save it privately. Each fresh database generates its own password. Git does not distribute the database or password.
+3. If you exported `NOVA_PASSWORD` before creating the database, use that value instead. It is not printed. No environment variable is required. Changing it later does not change the stored password. The app does not load a .env file.
+4. After six failed attempts from one IP within a minute, wait a full minute before retrying. Keep the server running while using the browser.
+
+### Recover a lost local demo password
+
+Only the operator of the trusted local machine should do this. Stop NovaCredit with Ctrl+C. In the same directory, with the same environment and database path, run:
+
+```sh
+python app.py --reset-password
+python app.py
+```
+
+Check the displayed database path before entering the new password twice in a terminal. Use a unique 12–150 character single-line password. This updates the local operator hash, revokes existing sessions and records a local recovery event. It keeps customers, transactions and audit history intact. It does not create a missing account, enable disabled users or clear login throttling. For a separate clean demo, set NOVA_DB to a new unused private file path before starting. Never delete or share the old database to fix login.
 
 Use only on an isolated, trusted workstation. The loopback development server uses HTTP. Do not expose it through a tunnel or bind it to the LAN. Anyone with access to the database file can read or change demo data and audit records. Never enter real customer data or reuse a real password.
 
@@ -27,7 +45,7 @@ No environment variables are required for the app.
 | Variable | Default | Use |
 | --- | --- | --- |
 | NOVA_DB | nova.sqlite3 in the working directory | Use a private local path outside version control. An empty file initializes a new demo. |
-| NOVA_PASSWORD | Generated on first run | Initial operator password, minimum 12 characters. It does not rotate an existing password. |
+| NOVA_PASSWORD | Generated on first run | Initial operator password, 12–150 characters. It does not rotate an existing password. |
 | NOVA_SOC | Off | Only 1 enables loopback event forwarding. |
 
 ## SQLite schema
