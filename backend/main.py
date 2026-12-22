@@ -12,7 +12,7 @@ load_dotenv()
 
 app = FastAPI(title="HoneyNet-in-a-Box Backend")
 
-# מאפשר לדאשבורד (Frontend) לבצע Polling בלי חסימות CORS
+# Allow the dashboard (Frontend) to perform polling without CORS blocks
 app.add_middleware(
     CORSMiddleware,
     allow_origins=["*"],
@@ -21,7 +21,7 @@ app.add_middleware(
     allow_headers=["*"],
 )
 
-# --- הגדרת בסיס נתונים (MongoDB Atlas + גיבוי בזיכרון מקומי) ---
+# --- Database Configuration (MongoDB Atlas + local in-memory fallback) ---
 MONGO_URI = os.getenv("MONGO_URI", "")
 events_col = None
 blacklist_col = None
@@ -46,19 +46,63 @@ else:
 events_memory: List[dict] = []
 blacklist_memory: Set[str] = set()
 
-# --- מילון חוקים מקומי לניתוח פקודות בעברית ---
+# --- Local Rule Dictionary for Command Analysis ---
 COMMAND_ANALYSIS = {
-    "credit_cards.csv": ("credit_cards", "HIGH", "התוקף מנסה למשוך פרטי כרטיסי אשראי. סופקו נתוני דמה."),
-    "/etc/passwd": ("system_users", "HIGH", "התוקף מנסה לקרוא את קובץ המשתמשים של המערכת."),
-    "passwords.txt": ("credentials", "HIGH", "התוקף מחפש סיסמאות שמורות בקובץ טקסט."),
-    "wget": ("malware_download", "CRITICAL", "התוקף מנסה להוריד קובץ או נוזקה חיצונית לשרת."),
-    "curl": ("malware_download", "CRITICAL", "התוקף מנסה לבצע בקשת רשת חיצונית או להוריד סקריפט."),
-    "rm": ("destruction", "CRITICAL", "התוקף מנסה למחוק קבצים מהמערכת."),
-    "whoami": ("reconnaissance", "LOW", "התוקף בודק באילו הרשאות משתמש הוא מחובר."),
-    "id": ("reconnaissance", "LOW", "התוקף בודק את מזהי המשתמש והקבוצות שלו."),
-    "ls": ("discovery", "MEDIUM", "התוקף סורק את הקבצים והתיקיות בשרת."),
-    "pwd": ("discovery", "LOW", "התוקף בודק באיזו תיקייה הוא נמצא כרגע."),
-    "uname": ("reconnaissance", "LOW", "התוקף אוסף מידע על גרסת מערכת ההפעלה."),
+    "credit_cards.csv": (
+        "credit_cards",
+        "HIGH",
+        "The attacker is attempting to access credit card details. Decoy data was provided.",
+    ),
+    "/etc/passwd": (
+        "system_users",
+        "HIGH",
+        "The attacker is attempting to read the system users file.",
+    ),
+    "passwords.txt": (
+        "credentials",
+        "HIGH",
+        "The attacker is searching for stored passwords in a text file.",
+    ),
+    "wget": (
+        "malware_download",
+        "CRITICAL",
+        "The attacker is attempting to download an external file or malware to the server.",
+    ),
+    "curl": (
+        "malware_download",
+        "CRITICAL",
+        "The attacker is attempting to make an external network request or download a script.",
+    ),
+    "rm": (
+        "destruction",
+        "CRITICAL",
+        "The attacker is attempting to delete files from the system.",
+    ),
+    "whoami": (
+        "reconnaissance",
+        "LOW",
+        "The attacker is checking which user privileges they are logged in with.",
+    ),
+    "id": (
+        "reconnaissance",
+        "LOW",
+        "The attacker is checking their user and group IDs.",
+    ),
+    "ls": (
+        "discovery",
+        "MEDIUM",
+        "The attacker is scanning the files and directories on the server.",
+    ),
+    "pwd": (
+        "discovery",
+        "LOW",
+        "The attacker is checking their current working directory.",
+    ),
+    "uname": (
+        "reconnaissance",
+        "LOW",
+        "The attacker is gathering information about the operating system version.",
+    ),
 }
 
 
@@ -83,7 +127,7 @@ def analyze_command(cmd: str) -> tuple[str, str, str]:
     return (
         "general_shell",
         "MEDIUM",
-        f"התוקף הריץ את הפקודה '{cmd}' בסביבת הדמה. הפעולה תועדה לניתוח.",
+        f"The attacker executed the command '{cmd}' in the decoy environment. Action logged for analysis.",
     )
 
 
@@ -125,7 +169,8 @@ def get_all_events() -> List[dict]:
     return events_memory
 
 
-# --- 4 הנתיבים המרכזיים ---
+# --- 4 Main Endpoints ---
+
 
 @app.post("/event", status_code=201)
 def receive_event(event: EventIn):
@@ -133,7 +178,7 @@ def receive_event(event: EventIn):
     timestamp = event.timestamp or utc_now_iso()
     target_asset, risk_level, ai_explanation = analyze_command(event.command)
 
-    # חסימה אוטומטית רק על פקודות מסוכנות (HIGH / CRITICAL)
+    # Automatic blocking only for dangerous commands (HIGH / CRITICAL)
     if risk_level in ("HIGH", "CRITICAL"):
         add_to_blacklist(
             ip=ip,
@@ -190,13 +235,13 @@ def reset_demo():
     return {"status": "reset_complete"}
 
 
-# --- נתיב הדגמה לשרת האמיתי (מחזיר 403 לתוקף חסום) ---
+# --- Real Server Simulation Endpoint (returns 403 for blocked attackers) ---
 @app.get("/real-server")
 def real_server(request: Request):
     client_ip = request.client.host if request.client else "unknown"
     if is_ip_blocked(client_ip):
         return JSONResponse(
             status_code=403,
-            content={"detail": f"403 Blocked: כתובת {client_ip} נחסמה מגישה לשרת האמיתי."},
+            content={"detail": f"403 Blocked: IP address {client_ip} has been blocked from accessing the real server."},
         )
-    return {"status": "ok", "message": "ברוך הבא לשרת האמיתי! הגישה מאושרת."}
+    return {"status": "ok", "message": "Welcome to the real server! Access granted."}
