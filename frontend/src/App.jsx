@@ -70,19 +70,34 @@ export default function App() {
         return false;
       }
       const data = await res.json();
+
       if (Array.isArray(data.events)) {
-        setEvents(data.events.map((e) => normalizeEvent(e)));
+        const backendEvents = data.events.map((e) => normalizeEvent(e));
+        setEvents((prev) => {
+          const localSims = prev.filter((e) => e.source === "sim");
+          const existingKeys = new Set(
+            backendEvents.map((e) => `${e.timestamp}-${e.ip}-${e.command}`)
+          );
+          const uniqueSims = localSims.filter(
+            (e) => !existingKeys.has(`${e.timestamp}-${e.ip}-${e.command}`)
+          );
+          return [...backendEvents, ...uniqueSims];
+        });
       }
+
       if (Array.isArray(data.blacklist)) {
-        // Expect objects: { ip, blocked_at, reason, blocked_by }
-        setBlacklist(
-          data.blacklist.map((b) =>
-            typeof b === "string"
-              ? { ip: b, blocked_at: new Date().toISOString(), reason: "Blocked", blocked_by: "manual" }
-              : b
-          )
+        const normalized = data.blacklist.map((b) =>
+          typeof b === "string"
+            ? { ip: b, blocked_at: new Date().toISOString(), reason: "Blocked", blocked_by: "manual" }
+            : b
         );
+        setBlacklist((prev) => {
+          const merged = new Map(prev.map((b) => [b.ip, b]));
+          for (const item of normalized) merged.set(item.ip, item);
+          return Array.from(merged.values());
+        });
       }
+
       setApiStatus("LIVE");
       return true;
     } catch {
@@ -160,7 +175,10 @@ export default function App() {
     if (!activeCompany) return;
     const tpl = SIMULATED_POOL[simCursorRef.current % SIMULATED_POOL.length];
     simCursorRef.current += 1;
-    const ev = normalizeEvent({ ...tpl, timestamp: new Date().toISOString() }, activeCompany.id);
+    const ev = normalizeEvent(
+      { ...tpl, source: "sim", timestamp: new Date().toISOString() },
+      activeCompany.id
+    );
     setEvents((prev) => [...prev, ev]);
     if (["HIGH", "CRITICAL"].includes(ev.risk)) {
       setBlacklist((prev) =>
@@ -187,7 +205,10 @@ export default function App() {
     DEMO_SCRIPT_STEPS.forEach((step, idx) =>
       timersRef.current.push(
         setTimeout(() => {
-          const ev = normalizeEvent({ ...step, timestamp: new Date().toISOString() }, activeCompany.id);
+          const ev = normalizeEvent(
+            { ...step, source: "sim", timestamp: new Date().toISOString() },
+            activeCompany.id
+          );
           setEvents((prev) => [...prev, ev]);
           if (idx >= 1) {
             setBlacklist((prev) =>
@@ -227,6 +248,9 @@ export default function App() {
       if (!res.ok) {
         notify(`Action failed (${res.status}): check SOC_API_TOKEN`);
         return;
+      }
+      if (isBlocked) {
+        setBlacklist((prev) => prev.filter((b) => b.ip !== ip));
       }
       await syncStatus();
       notify(isBlocked ? `Unblocked ${ip} (synced)` : `Blocked ${ip} (synced)`);
