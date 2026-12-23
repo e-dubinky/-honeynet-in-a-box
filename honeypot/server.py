@@ -20,8 +20,12 @@ MONGO_URI = os.getenv("MONGO_URI", "")
 decoy_db = MongoClient(MONGO_URI)["school_decoy"] if MONGO_URI else None
 
 # Generate a temporary RSA host key for the SSH honeypot
-HOST_KEY = paramiko.RSAKey.generate(2048)
-
+KEY_PATH = os.path.join(os.path.dirname(__file__), "host_rsa.key")
+if os.path.exists(KEY_PATH):
+    HOST_KEY = paramiko.RSAKey(filename=KEY_PATH)
+else:
+    HOST_KEY = paramiko.RSAKey.generate(2048)
+    HOST_KEY.write_private_key_file(KEY_PATH)
 
 def send_event_to_backend(ip: str, command: str) -> None:
     """Send every captured SSH command to the SOC backend."""
