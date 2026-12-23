@@ -2,199 +2,213 @@ import datetime
 import os
 import socket
 import threading
-import time
-import httpx
+
 import paramiko
+import requests
+from dotenv import load_dotenv
+from pymongo import MongoClient
+
+load_dotenv()
 
 HOST = "0.0.0.0"
 PORT = 2222
-BACKEND_URL = "http://127.0.0.1:8000/event"
-BASE_DIR = os.path.dirname(os.path.abspath(__file__))
-HOST_KEY_PATH = os.path.join(BASE_DIR, "host_key.pem")
+BACKEND_URL = os.getenv("BACKEND_URL", "http://127.0.0.1:8000").rstrip("/")
+SOC_API_TOKEN = os.getenv("SOC_API_TOKEN", "")
+MONGO_URI = os.getenv("MONGO_URI", "")
 
-COMMANDS = {
-    "help": "Available commands: help, whoami, id, hostname, uname -a, pwd, ls, cat credit_cards.csv, cat notes.txt, cat /etc/passwd, exit",
-    "whoami": "root",
-    "id": "uid=0(root) gid=0(root) groups=0(root)",
-    "hostname": "honeynet-box",
-    "uname -a": "Linux honeynet-box 6.8.0 #1 SMP x86_64 GNU/Linux",
-    "pwd": "/root",
-    "ls": "Desktop  Documents  credit_cards.csv  notes.txt",
-    "cat credit_cards.csv": "card_number,holder_name,expiry,cvv\n4532-xxxx-xxxx-8912,Israel Israeli,08/28,123\n5214-xxxx-xxxx-3401,Dana Cohen,11/27,456",
-    "cat notes.txt": "TODO: Change default SSH password before Friday!",
-    "cat /etc/passwd": "root:x:0:0:root:/root:/bin/bash\nadmin:x:1000:1000::/home/admin:/bin/bash",
-}
+# Connect directly to the school_decoy database in MongoDB Atlas
+decoy_db = MongoClient(MONGO_URI)["school_decoy"] if MONGO_URI else None
 
-_backend_disabled_until = 0.0
-_last_timeout_log = 0.0
-_backend_lock = threading.Lock()
+# Generate a temporary RSA host key for the SSH honeypot
+HOST_KEY = paramiko.RSAKey.generate(2048)
 
 
-def _post_event(payload: dict) -> None:
-    global _backend_disabled_until, _last_timeout_log
-    try:
-        httpx.post(BACKEND_URL, json=payload, timeout=0.5)
-        with _backend_lock:
-            _backend_disabled_until = 0.0
-    except httpx.HTTPError as e:
-        now = time.monotonic()
-        with _backend_lock:
-            _backend_disabled_until = now + 60.0
-            if now - _last_timeout_log > 60.0:
-                print(f"Backend unreachable (pausing retries for 60s): {e}")
-                _last_timeout_log = now
-
-
-def send_event(ip: str, command: str, event_type: str = "COMMAND", target_asset: str = "") -> None:
-    now = time.monotonic()
-    with _backend_lock:
-        if now < _backend_disabled_until:
-            return
+def send_event_to_backend(ip: str, command: str) -> None:
+    """Send every captured SSH command to the SOC backend."""
+    headers = {"Content-Type": "application/json"}
+    if SOC_API_TOKEN:
+        headers["Authorization"] = f"Bearer {SOC_API_TOKEN}"
 
     payload = {
-        "attacker_ip": ip,
-        "timestamp": datetime.datetime.now(datetime.timezone.utc).isoformat(),
-        "event_type": event_type,
+        "ip": ip,
         "command": command,
-        "target_asset": target_asset,
+        "source": "ssh_honeypot",
+        "timestamp": datetime.datetime.now(datetime.timezone.utc).isoformat().replace("+00:00", "Z"),
     }
-    threading.Thread(target=_post_event, args=(payload,), daemon=True).start()
+    try:
+        requests.post(f"{BACKEND_URL}/event", json=payload, headers=headers, timeout=3)
+    except Exception as exc:
+        print(f"[HONEYPOT] Failed to report event to backend: {exc}")
 
 
-class HoneypotServer(paramiko.ServerInterface):
-    def check_channel_request(self, kind, chanid):
+def handle_fake_command(cmd: str) -> str:
+    """Return realistic school decoy data pulled directly from MongoDB Atlas."""
+    c = cmd.strip().lower()
+
+    if not c:
+        return ""
+
+    if c in ("ls", "ls -la", "ls -l", "dir"):
+        return "students_decoy.csv  teachers_decoy.csv  schedule_decoy.csv  README.txt"
+
+    if c == "pwd":
+        return "/root"
+
+    if c == "whoami":
+        return "root"
+
+    if c == "cat readme.txt":
+        return "Oakridge School (Grades 1-8) Internal Backup Server. Authorized access only."
+
+    if c in ("cat students_decoy.csv", "cat students.csv", "cat credit_cards.csv"):
+        if decoy_db is None:
+            return "Error: decoy database unavailable."
+        rows = list(decoy_db["students"].find({}, {"_id": 0}))
+        if not rows:
+            return "No student records found."
+        lines = ["id,name,grade,parent_name,parent_phone,address"]
+        for s in rows:
+            lines.append(
+                f"{s.get('id','')},{s.get('name','')},{s.get('grade','')},"
+                f"{s.get('parent_name','')},{s.get('parent_phone','')},{s.get('address','')}"
+            )
+        return "\n".join(lines)
+
+    if c in ("cat teachers_decoy.csv", "cat teachers.csv"):
+        if decoy_db is None:
+            return "Error: decoy database unavailable."
+        rows = list(decoy_db["teachers"].find({}, {"_id": 0}))
+        if not rows:
+            return "No teacher records found."
+        lines = ["id,name,subject,phone,room"]
+        for t in rows:
+            lines.append(
+                f"{t.get('id','')},{t.get('name','')},{t.get('subject','')},"
+                f"{t.get('phone','')},{t.get('room','')}"
+            )
+        return "\n".join(lines)
+
+    if c in ("cat schedule_decoy.csv", "cat schedule.csv"):
+        if decoy_db is None:
+            return "Error: decoy database unavailable."
+        rows = list(decoy_db["schedule"].find({}, {"_id": 0}))
+        if not rows:
+            return "No schedule records found."
+        lines = ["day,hour,subject,teacher,room"]
+        for item in rows:
+            lines.append(
+                f"{item.get('day','')},{item.get('hour','')},{item.get('subject','')},"
+                f"{item.get('teacher','')},{item.get('room','')}"
+            )
+        return "\n".join(lines)
+
+    return f"bash: {cmd.strip()}: command not found"
+
+
+class HoneypotSSHServer(paramiko.ServerInterface):
+    def __init__(self, client_ip: str):
+        self.client_ip = client_ip
+        self.event = threading.Event()
+
+    def check_channel_request(self, kind: str, chanid: int) -> int:
         if kind == "session":
             return paramiko.OPEN_SUCCEEDED
         return paramiko.OPEN_FAILED_ADMINISTRATIVELY_PROHIBITED
 
-    def check_auth_password(self, username, password):
+    def check_auth_password(self, username: str, password: str) -> int:
+        # Allow attacker into the decoy shell so we can capture commands
+        print(f"[HONEYPOT] Login attempt from {self.client_ip}: user={username} pass={password}")
+        send_event_to_backend(self.client_ip, f"SSH_LOGIN user={username}")
         return paramiko.AUTH_SUCCESSFUL
 
-    def check_channel_shell_request(self, channel):
+    def check_channel_pty_request(self, channel, term, width, height, pixelwidth, pixelheight, modes) -> bool:
         return True
 
-    def check_channel_pty_request(self, channel, term, width, height, pixelwidth, pixelheight, modes):
+    def check_channel_shell_request(self, channel) -> bool:
+        self.event.set()
         return True
 
 
-def handle_client(client: socket.socket, addr: tuple[str, int], host_key: paramiko.PKey) -> None:
-    ip = addr[0]
-    transport = paramiko.Transport(client)
-    transport.add_server_key(host_key)
-    server = HoneypotServer()
-    chan: paramiko.Channel | None = None
-
+def handle_client(client_sock: socket.socket, addr: tuple) -> None:
+    client_ip = addr[0]
+    transport = None
     try:
+        transport = paramiko.Transport(client_sock)
+        transport.add_server_key(HOST_KEY)
+        server = HoneypotSSHServer(client_ip)
         transport.start_server(server=server)
+
         chan = transport.accept(20)
         if chan is None:
             return
 
-        chan.settimeout(300)
-        chan.send(b"Welcome to Ubuntu 22.04 LTS\r\n")
+        server.event.wait(10)
+        if not server.event.is_set():
+            return
 
+        chan.send("Welcome to Ubuntu 22.04 LTS (Oakridge School Decoy Shell)\r\n\r\n")
+        prompt = "root@honeynet:~# "
+        chan.send(prompt)
+
+        buf = ""
         while True:
-            chan.send(b"\r\nroot@honeynet:~# ")
-            buf = ""
+            data = chan.recv(1024)
+            if not data:
+                break
+            text = data.decode("utf-8", errors="ignore")
 
-            while True:
-                if chan.closed or chan.exit_status_ready():
-                    return
+            for ch in text:
+                if ch in ("\r", "\n"):
+                    chan.send("\r\n")
+                    cmd = buf.strip()
+                    buf = ""
 
-                try:
-                    data = chan.recv(1024)
-                except TimeoutError:
-                    continue
-                except OSError:
-                    return
+                    if cmd in ("exit", "logout", "quit"):
+                        chan.send("logout\r\n")
+                        return
 
-                if not data:
-                    return
+                    if cmd:
+                        print(f"[HONEYPOT] {client_ip} ran: {cmd}")
+                        send_event_to_backend(client_ip, cmd)
+                        output = handle_fake_command(cmd)
+                        if output:
+                            chan.send(output.replace("\n", "\r\n") + "\r\n")
 
-                text = data.decode("utf-8", errors="ignore")
-                line_done = False
-
-                for ch in text:
-                    if ch in ("\r", "\n"):
-                        line_done = True
-                        break
-                    if ch in ("\x7f", "\b"):
-                        if buf:
-                            buf = buf[:-1]
-                            chan.send(b"\b \b")
-                        continue
-                    if ch == "\x1b" or not ch.isprintable():
-                        continue
-
+                    chan.send(prompt)
+                elif ch in ("\x7f", "\b"):
+                    if buf:
+                        buf = buf[:-1]
+                        chan.send("\b \b")
+                elif ch == "\x03":  # Ctrl+C
+                    buf = ""
+                    chan.send("^C\r\n" + prompt)
+                else:
                     buf += ch
-                    chan.send(ch.encode("utf-8"))
-
-                if line_done:
-                    chan.send(b"\r\n")
-                    break
-
-            cmd = buf.strip()
-            if not cmd:
-                continue
-
-            send_event(ip, cmd)
-
-            if cmd == "exit":
-                chan.send(b"logout\r\n")
-                return
-
-            output = COMMANDS.get(cmd, f"{cmd}: command not found")
-            normalized_output = output.replace("\n", "\r\n")
-            chan.send((normalized_output + "\r\n").encode("utf-8"))
-    except (paramiko.SSHException, EOFError, OSError) as e:
-        print(f"Client {ip} error: {e}")
+                    chan.send(ch)
+    except Exception as exc:
+        print(f"[HONEYPOT] Error handling {client_ip}: {exc}")
     finally:
-        if chan is not None:
-            try:
-                chan.close()
-            except OSError:
-                pass
-        try:
+        if transport is not None:
             transport.close()
-        except OSError:
-            pass
-        try:
-            client.close()
-        except OSError:
-            pass
-
-
-def load_or_create_host_key(path: str = HOST_KEY_PATH) -> paramiko.RSAKey:
-    if os.path.exists(path):
-        return paramiko.RSAKey.from_private_key_file(path)
-    key = paramiko.RSAKey.generate(2048)
-    key.write_private_key_file(path)
-    return key
+        client_sock.close()
 
 
 def main() -> None:
-    host_key = load_or_create_host_key()
-
-    server_socket = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-    server_socket.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-    server_socket.bind((HOST, PORT))
-    server_socket.listen(100)
-
-    print(f"Honeypot listening on {HOST}:{PORT}")
+    sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+    sock.bind((HOST, PORT))
+    sock.listen(50)
+    print(f"[HONEYPOT] SSH Honeypot listening on {HOST}:{PORT} (decoy_db={'OK' if decoy_db is not None else 'MISSING'})")
 
     try:
         while True:
-            client, addr = server_socket.accept()
-            thread = threading.Thread(
-                target=handle_client,
-                args=(client, addr, host_key),
-                daemon=True,
-            )
-            thread.start()
+            client_sock, addr = sock.accept()
+            t = threading.Thread(target=handle_client, args=(client_sock, addr), daemon=True)
+            t.start()
     except KeyboardInterrupt:
-        print("\nShutting down honeypot...")
+        print("\n[HONEYPOT] Shutting down...")
     finally:
-        server_socket.close()
+        sock.close()
 
 
 if __name__ == "__main__":
