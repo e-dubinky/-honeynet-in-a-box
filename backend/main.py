@@ -1,247 +1,190 @@
 import datetime
+import ipaddress
 import os
-from typing import List, Set
+import re
+from typing import Optional
 
 from dotenv import load_dotenv
-from fastapi import FastAPI, Request
+from fastapi import Depends, FastAPI, Header, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import JSONResponse
 from pydantic import BaseModel
+from pymongo import MongoClient
 
 load_dotenv()
 
 app = FastAPI(title="HoneyNet-in-a-Box Backend")
 
-# Allow the dashboard (Frontend) to perform polling without CORS blocks
+ALLOWED_ORIGINS = [
+    o.strip()
+    for o in os.getenv(
+        "CORS_ORIGINS",
+        "http://localhost:5173,http://127.0.0.1:5173,http://localhost:8001,http://127.0.0.1:8001",
+    ).split(",")
+    if o.strip()
+]
+
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"],
+    allow_origins=ALLOWED_ORIGINS,
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
 )
 
-# --- Database Configuration (MongoDB Atlas + local in-memory fallback) ---
+SOC_API_TOKEN = os.getenv("SOC_API_TOKEN", "")
 MONGO_URI = os.getenv("MONGO_URI", "")
+
 events_col = None
 blacklist_col = None
-
 if MONGO_URI:
-    try:
-        from pymongo import MongoClient
+    client = MongoClient(MONGO_URI)
+    db = client["honeynet"]
+    events_col = db["events"]
+    blacklist_col = db["blacklist"]
 
-        client = MongoClient(MONGO_URI, serverSelectionTimeoutMS=3000)
-        db = client["honeynet"]
-        events_col = db["events"]
-        blacklist_col = db["blacklist"]
-        client.admin.command("ping")
-        print("[DB] Connected to MongoDB Atlas successfully!")
-    except Exception as e:
-        print(f"[DB] MongoDB connection failed, using in-memory storage: {e}")
-        events_col = None
-        blacklist_col = None
-else:
-    print("[DB] MONGO_URI not set — running with in-memory storage.")
-
-events_memory: List[dict] = []
-blacklist_memory: Set[str] = set()
-
-# --- Local Rule Dictionary for Command Analysis ---
-COMMAND_ANALYSIS = {
-    "credit_cards.csv": (
-        "credit_cards",
-        "HIGH",
-        "The attacker is attempting to access credit card details. Decoy data was provided.",
-    ),
-    "/etc/passwd": (
-        "system_users",
-        "HIGH",
-        "The attacker is attempting to read the system users file.",
-    ),
-    "passwords.txt": (
-        "credentials",
-        "HIGH",
-        "The attacker is searching for stored passwords in a text file.",
-    ),
-    "wget": (
-        "malware_download",
-        "CRITICAL",
-        "The attacker is attempting to download an external file or malware to the server.",
-    ),
-    "curl": (
-        "malware_download",
-        "CRITICAL",
-        "The attacker is attempting to make an external network request or download a script.",
-    ),
-    "rm": (
-        "destruction",
-        "CRITICAL",
-        "The attacker is attempting to delete files from the system.",
-    ),
-    "whoami": (
-        "reconnaissance",
-        "LOW",
-        "The attacker is checking which user privileges they are logged in with.",
-    ),
-    "id": (
-        "reconnaissance",
-        "LOW",
-        "The attacker is checking their user and group IDs.",
-    ),
-    "ls": (
-        "discovery",
-        "MEDIUM",
-        "The attacker is scanning the files and directories on the server.",
-    ),
-    "pwd": (
-        "discovery",
-        "LOW",
-        "The attacker is checking their current working directory.",
-    ),
-    "uname": (
-        "reconnaissance",
-        "LOW",
-        "The attacker is gathering information about the operating system version.",
-    ),
-}
+# In-memory fallback (resets on server restart)
+events_memory: list[dict] = []
+blacklist_memory: dict[str, dict] = {}
 
 
 class EventIn(BaseModel):
-    attacker_ip: str | None = None
-    ip: str | None = None
-    timestamp: str | None = None
-    event_type: str = "COMMAND"
-    command: str = ""
-    target_asset: str = ""
+    ip: str
+    command: str
+    source: str = "honeypot"
 
 
 def utc_now_iso() -> str:
     return datetime.datetime.now(datetime.timezone.utc).isoformat().replace("+00:00", "Z")
 
 
+def validate_ip(ip_str: str) -> str:
+    try:
+        return str(ipaddress.ip_address(ip_str.strip()))
+    except ValueError:
+        raise HTTPException(status_code=400, detail=f"Invalid IP address: '{ip_str}'")
+
+
+def verify_token(authorization: Optional[str] = Header(default=None)):
+    if not SOC_API_TOKEN:
+        return
+    if not authorization or not authorization.startswith("Bearer "):
+        raise HTTPException(status_code=401, detail="Missing Bearer token")
+    token = authorization.replace("Bearer ", "", 1).strip()
+    if token != SOC_API_TOKEN:
+        raise HTTPException(status_code=403, detail="Invalid API token")
+
+
 def analyze_command(cmd: str) -> tuple[str, str, str]:
-    cmd_lower = cmd.lower()
-    for keyword, result in COMMAND_ANALYSIS.items():
-        if keyword in cmd_lower:
-            return result
+    text = cmd.strip()
+    lower = text.lower()
+
+    # CRITICAL commands
+    if re.search(r"\b(rm\s+-rf|chmod\s+777|passwd|useradd|nc\s+-e|wget\s+http|curl\s+http)\b", lower):
+        return (
+            "system_compromise",
+            "CRITICAL",
+            f"Critical command '{text}' attempted system modification or remote payload download.",
+        )
+
+    # HIGH commands
+    if any(k in lower for k in ["credit_cards", "students_2026", "passwords", ".env", "/etc/shadow", "mysqldump"]):
+        return (
+            "data_exfiltration",
+            "HIGH",
+            f"High-risk command '{text}' attempted access to sensitive data.",
+        )
+
+    # LOW / reconnaissance (word boundaries for short commands)
+    if re.search(r"\b(ls|id|whoami|pwd|uname)\b", lower):
+        return (
+            "reconnaissance",
+            "LOW",
+            f"Reconnaissance command '{text}' executed in the decoy shell.",
+        )
+
+    # Unknown / unsupported fallback (NOT MEDIUM, NO auto-block)
     return (
-        "general_shell",
-        "MEDIUM",
-        f"The attacker executed the command '{cmd}' in the decoy environment. Action logged for analysis.",
+        "unsupported",
+        "LOW",
+        f"Unsupported command '{text}' was attempted in the decoy shell.",
     )
 
 
-def add_to_blacklist(ip: str, reason: str = "Manual block", blocked_by: str = "manual") -> None:
-    doc = {
+def add_to_blacklist(ip: str, reason: str, blocked_by: str) -> dict:
+    entry = {
         "ip": ip,
         "blocked_at": utc_now_iso(),
         "reason": reason,
-        "blocked_by": blocked_by,
+        "blocked_by": blocked_by,  # "auto" or "manual"
     }
+    blacklist_memory[ip] = entry
     if blacklist_col is not None:
-        blacklist_col.update_one({"ip": ip}, {"$set": doc}, upsert=True)
-    else:
-        blacklist_memory.add(ip)
+        blacklist_col.update_one({"ip": ip}, {"$set": entry}, upsert=True)
+    return entry
 
 
-def is_ip_blocked(ip: str) -> bool:
-    if blacklist_col is not None:
-        return blacklist_col.find_one({"ip": ip}) is not None
-    return ip in blacklist_memory
-
-
-def get_all_blocked_ips() -> List[str]:
-    if blacklist_col is not None:
-        return [doc["ip"] for doc in blacklist_col.find({}, {"_id": 0, "ip": 1})]
-    return list(blacklist_memory)
-
-
-def save_event(event_dict: dict) -> None:
-    if events_col is not None:
-        events_col.insert_one(event_dict.copy())
-    else:
-        events_memory.append(event_dict)
-
-
-def get_all_events() -> List[dict]:
-    if events_col is not None:
-        return list(events_col.find({}, {"_id": 0}))
-    return events_memory
-
-
-# --- 4 Main Endpoints ---
-
-
-@app.post("/event", status_code=201)
+@app.post("/event", dependencies=[Depends(verify_token)])
 def receive_event(event: EventIn):
-    ip = event.attacker_ip or event.ip or "unknown"
-    timestamp = event.timestamp or utc_now_iso()
-    target_asset, risk_level, ai_explanation = analyze_command(event.command)
+    clean_ip = validate_ip(event.ip)
+    _, risk_level, ai_explanation = analyze_command(event.command)
 
-    # Automatic blocking only for dangerous commands (HIGH / CRITICAL)
-    if risk_level in ("HIGH", "CRITICAL"):
-        add_to_blacklist(
-            ip=ip,
-            reason=f"{risk_level} command detected",
-            blocked_by="auto",
-        )
-
-    enriched_event = {
-        "ip": ip,
+    doc = {
+        "ip": clean_ip,
         "command": event.command,
-        "timestamp": timestamp,
+        "timestamp": utc_now_iso(),  # Server-generated timestamp
         "risk": risk_level,
         "explanation": ai_explanation,
-        "source": "local",
+        "source": event.source,
     }
-    save_event(enriched_event)
-    print(f"[EVENT] {ip} -> {event.command} | Risk: {risk_level} | Blocked: {is_ip_blocked(ip)}")
-    return {"status": "ok", "event": enriched_event}
+    events_memory.insert(0, doc)
+    if events_col is not None:
+        events_col.insert_one(doc.copy())
+
+    auto_blocked = False
+    if risk_level in ("HIGH", "CRITICAL"):
+        add_to_blacklist(clean_ip, f"Auto-blocked due to {risk_level} command: {event.command}", "auto")
+        auto_blocked = True
+
+    return {"status": "ok", "event": doc, "auto_blocked": auto_blocked}
 
 
-@app.get("/status")
+@app.get("/status", dependencies=[Depends(verify_token)])
 def get_status():
-    events = get_all_events()
-    blocked_ips = get_all_blocked_ips()
+    if events_col is not None and blacklist_col is not None:
+        events = list(events_col.find({}, {"_id": 0}).sort("timestamp", -1).limit(200))
+        blacklist = list(blacklist_col.find({}, {"_id": 0}))
+    else:
+        events = events_memory[:200]
+        blacklist = list(blacklist_memory.values())
+
     return {
-        "total_events": len(events),
-        "blocked_ips": blocked_ips,
         "events": events,
+        "blacklist": blacklist,  # Array of objects: {ip, blocked_at, reason, blocked_by}
     }
 
 
-@app.post("/block/{ip}")
+@app.post("/block/{ip}", dependencies=[Depends(verify_token)])
 def block_ip(ip: str):
-    add_to_blacklist(
-        ip=ip,
-        reason="Manual block",
-        blocked_by="manual",
-    )
-    return {"status": "blocked", "ip": ip}
+    clean_ip = validate_ip(ip)
+    entry = add_to_blacklist(clean_ip, "Manually blocked from SOC dashboard", "manual")
+    return {"status": "blocked", "entry": entry}
 
 
-@app.post("/reset")
+@app.post("/unblock/{ip}", dependencies=[Depends(verify_token)])
+def unblock_ip(ip: str):
+    clean_ip = validate_ip(ip)
+    blacklist_memory.pop(clean_ip, None)
+    if blacklist_col is not None:
+        blacklist_col.delete_one({"ip": clean_ip})
+    return {"status": "unblocked", "ip": clean_ip}
+
+
+@app.post("/reset", dependencies=[Depends(verify_token)])
 def reset_demo():
+    events_memory.clear()
+    blacklist_memory.clear()
     if events_col is not None:
         events_col.delete_many({})
-    else:
-        events_memory.clear()
-
     if blacklist_col is not None:
         blacklist_col.delete_many({})
-    else:
-        blacklist_memory.clear()
-
-    return {"status": "reset_complete"}
-
-
-# --- Real Server Simulation Endpoint (returns 403 for blocked attackers) ---
-@app.get("/real-server")
-def real_server(request: Request):
-    client_ip = request.client.host if request.client else "unknown"
-    if is_ip_blocked(client_ip):
-        return JSONResponse(
-            status_code=403,
-            content={"detail": f"403 Blocked: IP address {client_ip} has been blocked from accessing the real server."},
-        )
-    return {"status": "ok", "message": "Welcome to the real server! Access granted."}
+    return {"status": "reset", "message": "All demo events and blacklist entries cleared."}

@@ -12,6 +12,15 @@ const paths = {
   user: 'M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2M12 7a4 4 0 1 1 0 8 4 4 0 0 1 0-8'
 };
 
+function escapeHtml(value) {
+  return String(value ?? '')
+    .replaceAll('&', '&amp;')
+    .replaceAll('<', '&lt;')
+    .replaceAll('>', '&gt;')
+    .replaceAll('"', '&quot;')
+    .replaceAll("'", '&#39;');
+}
+
 const icon = name => `<svg aria-hidden="true" class="icon" viewBox="0 0 24 24"><path d="${paths[name]}"/></svg>`;
 const mark = `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3 1 9l11 6 9-4.91V17h2V9L12 3zm0 13L4 11.63V16c0 2.76 3.58 5 8 5s8-2.24 8-5v-4.37L12 16z"/></svg>`;
 const logo = `<a class="logo" href="#home">${mark}Oakridge School</a>`;
@@ -68,7 +77,7 @@ function renderLogin() {
       <div class="login-side">
         ${logo}
         <form id="loginForm">
-          <h1>Sign in</h1>
+          <h1>Demo-Only Login</h1>
           <p class="sub">Enter your staff credentials to access Grades 1–8 records.</p>
           <div class="field">${icon('user')}<input id="username" name="username" type="text" placeholder="Username" required autocomplete="username" /></div>
           <div class="field">${icon('lock')}<input id="password" name="password" type="password" placeholder="Password" required autocomplete="current-password" /></div>
@@ -129,12 +138,12 @@ function tableHtml(section) {
           <tbody>
             ${portalData.students.map(s => `
               <tr>
-                <td>${s.id}</td>
-                <td><strong>${s.name}</strong></td>
-                <td><span class="badge">${s.grade}</span></td>
-                <td>${s.parent_name}</td>
-                <td>${s.parent_phone}</td>
-                <td>${s.address}</td>
+                <td>${escapeHtml(s.id)}</td>
+                <td><strong>${escapeHtml(s.name)}</strong></td>
+                <td><span class="badge">${escapeHtml(s.grade)}</span></td>
+                <td>${escapeHtml(s.parent_name)}</td>
+                <td>${escapeHtml(s.parent_phone)}</td>
+                <td>${escapeHtml(s.address)}</td>
               </tr>`).join('')}
           </tbody>
         </table>
@@ -149,11 +158,11 @@ function tableHtml(section) {
           <tbody>
             ${portalData.teachers.map(t => `
               <tr>
-                <td>${t.id}</td>
-                <td><strong>${t.name}</strong></td>
-                <td><span class="badge">${t.subject}</span></td>
-                <td>${t.phone}</td>
-                <td>${t.room}</td>
+                <td>${escapeHtml(t.id)}</td>
+                <td><strong>${escapeHtml(t.name)}</strong></td>
+                <td><span class="badge">${escapeHtml(t.subject)}</span></td>
+                <td>${escapeHtml(t.phone)}</td>
+                <td>${escapeHtml(t.room)}</td>
               </tr>`).join('')}
           </tbody>
         </table>
@@ -167,11 +176,11 @@ function tableHtml(section) {
         <tbody>
           ${portalData.schedule.map(c => `
             <tr>
-              <td>${c.day}</td>
-              <td>${c.hour}</td>
-              <td><strong>${c.subject}</strong></td>
-              <td>${c.teacher}</td>
-              <td>${c.room}</td>
+              <td>${escapeHtml(c.day)}</td>
+              <td>${escapeHtml(c.hour)}</td>
+              <td><strong>${escapeHtml(c.subject)}</strong></td>
+              <td>${escapeHtml(c.teacher)}</td>
+              <td>${escapeHtml(c.room)}</td>
             </tr>`).join('')}
         </tbody>
       </table>
