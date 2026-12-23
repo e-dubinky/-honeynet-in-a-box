@@ -64,7 +64,7 @@ def handle_fake_command(cmd: str) -> str:
     if c == "cat readme.txt":
         return "Oakridge School (Grades 1-8) Internal Backup Server. Authorized access only."
 
-    if c in ("cat students_decoy.csv", "cat students.csv", "cat credit_cards.csv"):
+    if c in ("cat students_decoy.csv", "cat students.csv"):
         if decoy_db is None:
             return "Error: decoy database unavailable."
         rows = list(decoy_db["students"].find({}, {"_id": 0}))

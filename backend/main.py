@@ -5,7 +5,7 @@ import re
 from typing import Optional
 
 from dotenv import load_dotenv
-from fastapi import Depends, FastAPI, Header, HTTPException
+from fastapi import Depends, FastAPI, Header, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel
 from pymongo import MongoClient
@@ -86,12 +86,26 @@ def analyze_command(cmd: str) -> tuple[str, str, str]:
             f"Critical command '{text}' attempted system modification or remote payload download.",
         )
 
-    # HIGH commands
-    if any(k in lower for k in ["credit_cards", "students_2026", "passwords", ".env", "/etc/shadow", "mysqldump"]):
+  
+    
+     # HIGH commands (any cat access or sensitive school files)
+    if re.search(r"\bcat\s+", lower) or any(
+        k in lower
+        for k in [
+            "students_2026",
+            "students_decoy",
+            "teachers_decoy",
+            "schedule_decoy",
+            "passwords",
+            ".env",
+            "/etc/shadow",
+            "mysqldump",
+        ]
+    ):
         return (
             "data_exfiltration",
             "HIGH",
-            f"High-risk command '{text}' attempted access to sensitive data.",
+            f"High-risk command '{text}' attempted access to sensitive school data.",
         )
 
     # LOW / reconnaissance (word boundaries for short commands)
@@ -188,3 +202,17 @@ def reset_demo():
     if blacklist_col is not None:
         blacklist_col.delete_many({})
     return {"status": "reset", "message": "All demo events and blacklist entries cleared."}
+
+
+@app.get("/real-server")
+def real_server(request: Request):
+    client_ip = request.client.host if request.client else "127.0.0.1"
+    is_blocked = client_ip in blacklist_memory
+    if not is_blocked and blacklist_col is not None:
+        is_blocked = blacklist_col.find_one({"ip": client_ip}) is not None
+    if is_blocked:
+        raise HTTPException(
+            status_code=403,
+            detail=f"Access denied. IP {client_ip} is blacklisted by HoneyNet-in-a-Box.",
+        )
+    return {"status": "ok", "message": "Welcome to the real server.", "ip": client_ip}

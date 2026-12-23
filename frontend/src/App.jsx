@@ -9,7 +9,7 @@ import {
   WEEKLY_DAYS,
 } from "./mockData";
 
-function normalizeEvent(raw, fallbackCompanyId = "bank-demo") {
+function normalizeEvent(raw, fallbackCompanyId = "oakridge-school") {
   const cmd = raw.command || "";
   const tactic =
     raw.tactic ||
@@ -66,7 +66,7 @@ export default function App() {
         headers: getAuthHeaders(tokenOverride),
       });
       if (!res.ok) {
-        setApiStatus("MOCK");
+        setApiStatus(res.status === 401 || res.status === 403 ? "AUTH" : "MOCK");
         return false;
       }
       const data = await res.json();
@@ -417,7 +417,11 @@ export default function App() {
         <header className="topbar">
           <div className="topbar-left">
             <span className={`pill ${apiStatus === "LIVE" ? "pill-green" : "pill-amber"}`}>
-              {apiStatus === "LIVE" ? "POLLING LIVE" : "MOCK STREAM"}
+              {apiStatus === "LIVE"
+                ? "POLLING LIVE"
+                : apiStatus === "AUTH"
+                ? "AUTH REQUIRED"
+                : "MOCK STREAM"}
             </span>
             <input
               className="search-input"
